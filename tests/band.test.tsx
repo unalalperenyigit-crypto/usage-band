@@ -121,3 +121,53 @@ test('counts messages from before a summary, and new ones as they are saved', as
   expect((await ui.findAll({ type: 'Text' }))[1]?.text).toBe('4')
   await ui.unmount()
 })
+
+test('follows a conversation back through its older files', async ($, on) => {
+  const human = { kind: 'human' }
+  const row = (value: unknown) => JSON.stringify(value) + '\n'
+  const said = (uuid: string) => row({ parentUuid: null, type: 'user', origin: human, uuid })
+  const files: Record<string, string> = {
+    '/a/new.jsonl':
+      row({
+        type: 'derived-from',
+        sessions: JSON.stringify([
+          { id: 'other', via: 'launch' },
+          { id: 'gone', via: 'compact' },
+          { id: 'old', via: 'compact' },
+          { id: 'new', via: 'compact' },
+        ]),
+      }) +
+      row({ parentUuid: null, type: 'system', subtype: 'compact_boundary', logicalParentUuid: 'm2' }) +
+      said('m2') +
+      said('m3'),
+    // The last message was sent after the newer file branched off.
+    '/a/old.jsonl': said('m1') + said('m2') + said('elsewhere'),
+    '/a/other.jsonl': said('unrelated'),
+  }
+  const at = (e: unknown) => {
+    const name = (e as { path: string }).path.split(/[\\/]/).pop()
+    const text = files[`/a/${name}`]
+    if (text === undefined) throw new Error('ENOENT')
+
+    return text
+  }
+  const clock = mock.clock(on, { now: NOW })
+  on('command.register', () => ({ value: { command: 'usage-band' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.info', () => ({ value: { transcriptPath: '/a/new.jsonl' } }) as never)
+  on('fs.stat', (_, e) => ({ value: { kind: 'file', size: at(e).length, mtimeMs: NOW, isLink: false } }) as never)
+  on('fs.read', (_, e) => {
+    const { offset = 0, length = 0 } = e as { offset?: number; length?: number }
+
+    return { value: at(e).slice(offset, offset + length) } as never
+  })
+  on('session.usage', () => ({
+    value: { startedAt: NOW, context: { window: 200000 }, rateLimits: [] },
+  }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(10)
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.findAll({ type: 'Text' }))[1]?.text).toBe('3')
+  await ui.unmount()
+})

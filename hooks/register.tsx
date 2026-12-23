@@ -2,7 +2,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Speed } from '../types'
-import { addPiece, newTally } from './messages'
+import { addPiece, besidePath, newTally } from './messages'
+import type { Tally } from './messages'
 
 const PIECE = 2 * 1024 * 1024
 
@@ -52,9 +53,48 @@ const ring = (percent: number) => {
 // The messages found so far in the saved conversation; null until read once.
 let sent: number | null = null
 let tally = newTally('')
+// The messages of the older files this conversation goes on from.
+let olderIds: Set<string> = new Set()
 let isReading = false
 
-// Reads what the saved conversation gained since the last call.
+// Reads what a saved conversation gained since the last call.
+const readOn = async ($: EngineInterface, one: Tally, size: number) => {
+  while (one.offset < size && !one.isDone) {
+    const length = Math.min(PIECE, size - one.offset)
+    addPiece(one, await $.fs.read(one.path, { offset: one.offset, length }))
+    one.offset += length
+  }
+}
+
+const readOlder = async ($: EngineInterface, newest: Tally) => {
+  const ids = new Set<string>()
+  let from = newest.from
+  for (const id of [...newest.older].reverse()) {
+    const path = besidePath(newest.path, id)
+    if (path === newest.path) continue
+    try {
+      const { size } = await $.fs.stat(path)
+      const one = newTally(path, from)
+      await readOn($, one, size)
+      for (const found of one.ids) ids.add(found)
+      from = one.from
+    } catch {
+      // That file is gone: count the others.
+      from = undefined
+    }
+  }
+
+  return ids
+}
+
+const show = ($: EngineInterface) => {
+  let count = tally.ids.size
+  for (const id of olderIds) if (!tally.ids.has(id)) count += 1
+  if (sent === count) return
+  sent = count
+  $.ui.invalidate('ui.render')
+}
+
 const countSent = async ($: EngineInterface) => {
   if (isReading) return
   isReading = true
@@ -65,17 +105,16 @@ const countSent = async ($: EngineInterface) => {
       return
     }
     const { size } = await $.fs.stat(transcriptPath)
-    if (tally.path !== transcriptPath || size < tally.offset) {
+    const isNew = tally.path !== transcriptPath || size < tally.offset
+    if (isNew) {
       tally = newTally(transcriptPath)
+      olderIds = new Set()
     }
-    while (tally.offset < size) {
-      const length = Math.min(PIECE, size - tally.offset)
-      addPiece(tally, await $.fs.read(transcriptPath, { offset: tally.offset, length }))
-      tally.offset += length
-    }
-    if (sent !== tally.count) {
-      sent = tally.count
-      $.ui.invalidate('ui.render')
+    await readOn($, tally, size)
+    show($)
+    if (isNew) {
+      olderIds = await readOlder($, tally)
+      show($)
     }
   } catch {
     // No saved conversation to read: the engine's own count shows.
