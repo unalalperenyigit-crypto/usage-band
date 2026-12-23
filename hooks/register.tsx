@@ -1,7 +1,10 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { Speed } from '../types'
+import { addPiece, newTally } from './messages'
+
+const PIECE = 2 * 1024 * 1024
 
 // Output tokens per second of the latest response, waiting time included.
 const speed = atom({ plugin: 'usage-band', key: 'speed' } as const, null as Speed)
@@ -46,6 +49,42 @@ const ring = (percent: number) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none" stroke-width="3"><circle cx="9" cy="9" r="7" stroke="#888888" stroke-opacity="0.4"/><circle cx="9" cy="9" r="7" stroke="${color}" stroke-dasharray="${filled.toFixed(2)} ${around.toFixed(2)}" transform="rotate(-90 9 9)"/></svg>`
 }
 
+// The messages found so far in the saved conversation; null until read once.
+let sent: number | null = null
+let tally = newTally('')
+let isReading = false
+
+// Reads what the saved conversation gained since the last call.
+const countSent = async ($: EngineInterface) => {
+  if (isReading) return
+  isReading = true
+  try {
+    const { transcriptPath } = await $.session.info()
+    if (transcriptPath === '') {
+      sent = null
+      return
+    }
+    const { size } = await $.fs.stat(transcriptPath)
+    if (tally.path !== transcriptPath || size < tally.offset) {
+      tally = newTally(transcriptPath)
+    }
+    while (tally.offset < size) {
+      const length = Math.min(PIECE, size - tally.offset)
+      addPiece(tally, await $.fs.read(transcriptPath, { offset: tally.offset, length }))
+      tally.offset += length
+    }
+    if (sent !== tally.count) {
+      sent = tally.count
+      $.ui.invalidate('ui.render')
+    }
+  } catch {
+    // No saved conversation to read: the engine's own count shows.
+    sent = null
+  } finally {
+    isReading = false
+  }
+}
+
 export const register: Register = on => {
   // Whether the last drawing showed a running cache countdown.
   let isCounting = false
@@ -56,7 +95,11 @@ export const register: Register = on => {
       description: 'Show or hide the usage bar above the message box',
     })
     // The countdown moves while the session is idle.
-    $.clock.every(30_000, () => $.ui.invalidate('ui.render'))
+    $.clock.every(30_000, () => {
+      void countSent($)
+      $.ui.invalidate('ui.render')
+    })
+    void countSent($)
     $.clock.every(1000, () => {
       if (isCounting) $.ui.invalidate('ui.render')
     })
@@ -72,6 +115,7 @@ export const register: Register = on => {
   })
 
   on('session.measure', ($, e, next) => {
+    void countSent($)
     $.ui.invalidate('ui.render')
 
     return next(e)
@@ -81,6 +125,8 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       const { cost } = await $.session.usage()
       await update($, turnStartUsd, () => cost?.usd ?? null)
+      // The message is saved a moment after its turn starts.
+      $.clock.after(1000, () => void countSent($))
     }
 
     return next(e)
@@ -108,7 +154,7 @@ export const register: Register = on => {
     }
 
     const { context, rateLimits, cost, promptCache } = await $.session.usage()
-    const turns = await $.session.turns()
+    const turns = Math.max(sent ?? 0, await $.session.turns())
     const perSecond = await read($, speed)
     const startUsd = await read($, turnStartUsd)
     const now = await $.clock.now()

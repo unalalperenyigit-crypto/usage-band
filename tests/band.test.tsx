@@ -87,3 +87,37 @@ test('the cache countdown stops at zero', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /^0:00$/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('counts messages from before a summary, and new ones as they are saved', async ($, on) => {
+  const human = { kind: 'human' }
+  const row = (value: unknown) => JSON.stringify(value) + '\n'
+  let saved =
+    row({ type: 'user', origin: human, message: { content: 'one' } }) +
+    row({ type: 'user', message: { content: [{ type: 'tool_result' }] } }) +
+    row({ type: 'attachment', attachment: { type: 'queued_command', origin: human } }) +
+    row({ type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'peer' }, isMeta: true } }) +
+    row({ type: 'user', isCompactSummary: true, message: { content: 'says "kind":"human"' } }) +
+    row({ type: 'user', origin: human, message: { content: 'two' } })
+  const clock = mock.clock(on, { now: NOW })
+  on('command.register', () => ({ value: { command: 'usage-band' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.info', () => ({ value: { transcriptPath: '/saved.jsonl' } }) as never)
+  on('fs.stat', () => ({ value: { kind: 'file', size: saved.length, mtimeMs: NOW, isLink: false } }) as never)
+  on('fs.read', (_, e) => {
+    const { offset = 0, length = 0 } = e as { offset?: number; length?: number }
+
+    return { value: saved.slice(offset, offset + length) } as never
+  })
+  on('session.usage', () => ({
+    value: { startedAt: NOW, context: { window: 200000 }, rateLimits: [] },
+  }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(10)
+  const ui = await $.ui.mount(BAND)
+  expect((await ui.findAll({ type: 'Text' }))[1]?.text).toBe('3')
+  saved += row({ type: 'user', origin: human, message: { content: 'three' } })
+  await clock.advance(30_000)
+  expect((await ui.findAll({ type: 'Text' }))[1]?.text).toBe('4')
+  await ui.unmount()
+})

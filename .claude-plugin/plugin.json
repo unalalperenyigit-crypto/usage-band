@@ -1,1 +1,1 @@
-{ "name": "usage-band", "version": "0.2.0", "description": "Shows turns, speed, cost, 5-hour limit and context above the desktop app's message box", "types": "./types/index.d.ts" }
+{ "name": "usage-band", "version": "0.3.0", "description": "Shows turns, speed, cost, 5-hour limit and context above the desktop app's message box", "types": "./types/index.d.ts" }

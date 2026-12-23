@@ -2,7 +2,7 @@
 
 A thin usage bar above the message box in the Claude desktop app (Code tab). From left to right it shows:
 
-- messages sent this session
+- messages sent this session, including those from before a summary (counted from the conversation saved on your computer)
 - speed of the latest response, in tokens per second
 - estimated cost of the latest turn and of the session, at API list prices
 - 5-hour limit used, and minutes until it resets
