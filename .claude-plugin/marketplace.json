@@ -1,0 +1,5 @@
+{
+  "name": "usage-band",
+  "owner": { "name": "unalalperenyigit-crypto" },
+  "plugins": [{ "name": "usage-band", "source": "./" }]
+}
